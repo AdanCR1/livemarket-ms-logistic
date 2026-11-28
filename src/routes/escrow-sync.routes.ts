@@ -13,13 +13,11 @@ export async function runEscrowSync(env: EscrowSyncEnv) {
     return { success: false, error: 'MS6 no configurado', claimed: 0, delivered: 0 };
   }
 
-  // 1. Verificar incumplimientos de fecha límite (PICKUP y DELIVERY) y encolar REFUND
   const { data: slaResult, error: slaError } = await db.rpc('ms4_enforce_deadlines');
   if (slaError) {
     console.warn('[MS4 SLA Check] Error ejecutando ms4_enforce_deadlines:', slaError.message);
   }
 
-  // 2. Reclamar eventos pendientes en delivery_escrow_outbox
   const { data: claimed, error } = await db.rpc('ms4_claim_escrow_events', { p_limit: 20 });
   if (error) {
     return { success: false, error: 'Error al reclamar eventos', claimed: 0, delivered: 0 };
@@ -29,6 +27,12 @@ export async function runEscrowSync(env: EscrowSyncEnv) {
   let delivered = 0;
 
   for (const event of claimed ?? []) {
+    const { data: delInfo } = await db
+      .from('deliveries')
+      .select('seller_user_id')
+      .eq('order_id', event.order_id)
+      .maybeSingle();
+
     let endpoint = 'dispute';
     let payload: Record<string, unknown>;
 
@@ -51,10 +55,10 @@ export async function runEscrowSync(env: EscrowSyncEnv) {
       payload = {
         order_id: event.order_id,
         action: 'RELEASE_TO_SELLER',
+        seller_user_id: delInfo?.seller_user_id ?? null,
         reason: 'Recepción confirmada por el comprador',
       };
     } else {
-      // DELIVERED
       endpoint = 'delivered';
       payload = {
         order_id: event.order_id,

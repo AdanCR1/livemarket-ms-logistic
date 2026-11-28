@@ -40,6 +40,7 @@ export async function createDelivery(
     const { error: updateError } = await db
       .from('deliveries')
       .update({
+        seller_user_id: actor.id,
         driver_id: null,
         driver_name: info.driver_name || null,
         driver_phone: info.driver_phone || null,
@@ -70,6 +71,7 @@ export async function createDelivery(
       order_id: order.id,
       store_id: order.store_id,
       customer_id: order.customer_id,
+      seller_user_id: actor.id,
       driver_id: info.driver_id || null,
       driver_name: info.driver_name,
       driver_phone: info.driver_phone,

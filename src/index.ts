@@ -8,6 +8,7 @@ import drivers from './routes/drivers.routes.js';
 import internal from './routes/internal.routes.js';
 import paymentQuote from './routes/payment-quote.routes.js';
 import escrowSync, { runEscrowSync } from './routes/escrow-sync.routes.js';
+import adminDisputes from './routes/admin-disputes.routes.js';
 import storeAccess from './routes/store-access.routes.js';
 import chatAccess from './routes/chat-access.routes.js';
 
@@ -54,6 +55,7 @@ app.route('/api/drivers', drivers);
 app.route('/api/internal', internal);
 app.route('/api/internal/orders', paymentQuote);
 app.route('/api/internal/escrow-sync', escrowSync);
+app.route('/api/admin/disputes', adminDisputes);
 app.route('/api/store-access', storeAccess);
 app.route('/api/ms5/order-access', chatAccess);
 
