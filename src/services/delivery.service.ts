@@ -9,7 +9,7 @@ import { canRegisterArrival, isAssignedDriver } from './delivery-access.js'
 export async function createDelivery(
   orderId: string,
   actor: Actor,
-  info: { driver_id?: string; driver_name?: string; driver_phone?: string }
+  info: { driver_id?: string; driver_name?: string; driver_phone?: string; force_reassign?: boolean }
 ) {
   const order = await getOrder(orderId)
   if (actor.role !== 'B2B' || order.store_id !== actor.storeId) {
@@ -23,7 +23,6 @@ export async function createDelivery(
   const codeHash = pairingHash(code)
   const expiresAt = new Date(Date.now() + 15 * 60_000).toISOString()
 
-  // Verificar si ya existe un registro de entrega para este pedido
   const { data: existing } = await db
     .from('deliveries')
     .select('id, status')
@@ -31,16 +30,23 @@ export async function createDelivery(
     .maybeSingle()
 
   if (existing) {
-    if (existing.status !== 'PENDING_PAIRING') {
+    if (['DELIVERED', 'CONFIRMED_CUSTOMER'].includes(existing.status)) {
+      throw new ApiError(409, 'DELIVERY_COMPLETED', 'La entrega ya fue completada')
+    }
+    if (existing.status !== 'PENDING_PAIRING' && !info.force_reassign) {
       throw new ApiError(409, 'DELIVERY_ALREADY_ACTIVE', 'El envío ya fue aceptado por un repartidor')
     }
 
     const { error: updateError } = await db
       .from('deliveries')
       .update({
-        driver_id: info.driver_id || null,
-        ...(info.driver_name ? { driver_name: info.driver_name } : {}),
-        ...(info.driver_phone ? { driver_phone: info.driver_phone } : {}),
+        driver_id: null,
+        driver_name: info.driver_name || null,
+        driver_phone: info.driver_phone || null,
+        status: 'PENDING_PAIRING',
+        last_latitude: null,
+        last_longitude: null,
+        started_at: null,
         pairing_code_hash: codeHash,
         pairing_code_expires_at: expiresAt,
         pairing_attempts: 0,

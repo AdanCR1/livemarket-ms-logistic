@@ -127,7 +127,7 @@ export async function placeOrder(body: Input, actor: Actor, key: string, env: En
   }
 }
 
-export async function changeOrder(id: string, status: string, actor: Actor) {
+export async function changeOrder(id: string, status: string, actor: Actor, env?: Env) {
   const order = await getOrder(id);
   const isBuyer = order.customer_id === actor.id;
   const isSeller = actor.role === 'B2B' && actor.storeId === order.store_id;
@@ -139,7 +139,23 @@ export async function changeOrder(id: string, status: string, actor: Actor) {
   } else if (!isSeller || !['PREPARING', 'READY'].includes(status)) {
     throw new ApiError(403, 'FORBIDDEN', 'Acción no permitida');
   }
-  return transitionOrder(id, status, actor.id);
+
+  const transitioned = await transitionOrder(id, status, actor.id);
+
+  if (status === 'CANCELLED' && order.reservation_id && env) {
+    try {
+      await releaseInventory(order.reservation_id, env);
+      await db
+        .from('inventory_outbox')
+        .update({ state: 'DONE', updated_at: new Date().toISOString() })
+        .eq('order_id', id)
+        .eq('action', 'RELEASE');
+    } catch (err) {
+      console.error('[MS4] Liberación inmediata pendiente en outbox:', err);
+    }
+  }
+
+  return transitioned;
 }
 
 export async function deliveryAvailability(storeId: string, env: Env = {}) {
