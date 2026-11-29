@@ -23,10 +23,20 @@ routes.get('/:id', async (c, next) => {
   const { data: order, error } = await db.from('orders')
     .select('id,customer_id,store_id').eq('id', id).maybeSingle()
   if (error) return c.json({ success: false }, 503)
-  const isBuyer = actor.role !== 'DRIVER' && order?.customer_id === actor.id
+
+  const isBuyer = actor.role !== 'DRIVER' && actor.role !== 'ADMIN' && order?.customer_id === actor.id
   const isSeller = actor.role === 'B2B' && actor.storeId === order?.store_id
-  if (!order || (!isBuyer && !isSeller)) return c.json({ success: false }, 404)
+  const isAdmin = actor.role === 'ADMIN'
+
+  if (!order || (!isBuyer && !isSeller && !isAdmin)) return c.json({ success: false }, 404)
   c.header('Cache-Control', 'no-store')
-  return c.json({ success: true, data: { order_id: order.id, store_id: order.store_id } })
+  return c.json({
+    success: true,
+    data: {
+      order_id: order.id,
+      store_id: order.store_id,
+      customer_id: order.customer_id,
+    },
+  })
 })
 export default routes

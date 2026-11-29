@@ -24,6 +24,7 @@ livemarket-ms-logistic/
     │   ├── deliveries.routes.ts        # Endpoints de creación, seguimiento y resolución de envíos
     │   ├── drivers.routes.ts            # Endpoints para que conductores consulten sus envíos
     │   ├── internal.routes.ts           # Webhook de pagos y tareas internas de conciliación
+    │   ├── chat-access.routes.ts        # Verifica para MS5 si el actor puede acceder al pedido
     │   └── orders.routes.ts             # Endpoints de pedidos y cambios de estado
     ├── services/
     │   ├── delivery.service.ts         # Reglas de negocio de creación y ciclo de vida de envíos
@@ -45,9 +46,10 @@ Microservicio HTTP para gestionar pedidos, reservas de inventario y entregas de 
 ### Autenticación y acceso
 
 - Las rutas de pedidos, envíos y conductores requieren un JWT Bearer válido. El token se verifica contra las claves de `JWT_JWKS_URL`, así como contra `JWT_ISSUER` y `JWT_AUDIENCE`.
-- El JWT debe incluir `sub` y un rol `B2C`, `B2B` o `DRIVER`. Para comercios, `store_id` identifica el comercio asociado al actor.
+- El JWT debe incluir `sub` y un rol `B2C`, `B2B`, `DRIVER` o `ADMIN`. Para comercios, `store_id` identifica el comercio asociado al actor.
 - Los pedidos se restringen por propietario: el comprador accede a sus pedidos y el comercio a los de su tienda. Un conductor no puede listar pedidos.
 - Las rutas internas no usan JWT de usuario; validan `X-Internal-Key` con una clave interna. El endpoint de eventos de pago usa `PAYMENTS_INTERNAL_KEY`; las demás rutas internas usan `MS4_INTERNAL_KEY`.
+- La ruta de acceso para chat/MS5 usa `MS5_INTERNAL_KEY` en `X-Internal-Key` y también exige el Bearer original para validar el actor.
 - `requirePlus` comprueba que el plan recibido sea `PLUS`. El flujo de creación de pedidos usa `getStorePlan` de `plan.service.ts`, que consulta MS6.
 
 ### Pedidos e inventario
@@ -79,7 +81,7 @@ Los pedidos aceptan `PICKUP` o `DELIVERY`; este último exige dirección. Cada p
 
 ## API HTTP
 
-Salvo `/health`, los endpoints bajo `/api/orders`, `/api/deliveries` y `/api/drivers` requieren `Authorization: Bearer <JWT>`. Las rutas de `/api/internal` requieren `X-Internal-Key` y tienen las claves descritas en **Autenticación y acceso**. Las respuestas satisfactorias usan `{ "success": true, "data": ... }`; los errores de API incluyen `success: false` y un objeto `error`.
+Salvo `/health`, los endpoints bajo `/api/orders`, `/api/deliveries` y `/api/drivers` requieren `Authorization: Bearer <JWT>`. Las rutas de `/api/internal` requieren `X-Internal-Key` y tienen las claves descritas en **Autenticación y acceso**. `/api/ms5/order-access/:id` requiere simultáneamente `X-Internal-Key` y el Bearer del actor. Las respuestas satisfactorias usan `{ "success": true, "data": ... }`; los errores de API incluyen `success: false` y un objeto `error`.
 
 | Método | Ruta | Acceso y propósito |
 |---|---|---|
@@ -99,6 +101,7 @@ Salvo `/health`, los endpoints bajo `/api/orders`, `/api/deliveries` y `/api/dri
 | `POST` | `/api/internal/payments/events` | Sistema de pagos; procesa un evento autenticado. |
 | `POST` | `/api/internal/reconcile` | Sistema interno; reconcilia reservas pendientes. |
 | `POST` | `/api/internal/expire` | Sistema interno; ejecuta la política de expiración de la base. |
+| `GET` | `/api/ms5/order-access/:id` | MS5 con clave interna y JWT; verifica el acceso del actor al pedido. |
 
 ## Configuración
 
@@ -115,6 +118,7 @@ Define estas variables en el entorno local o en la configuración segura del ent
 | `MS2_INTERNAL_KEY` | Sí | Clave para invocar endpoints internos de MS2. |
 | `PAYMENTS_INTERNAL_KEY` | Sí | Clave para recibir eventos de pagos. |
 | `MS4_INTERNAL_KEY` | Sí | Clave para las demás rutas internas y el HMAC de vinculación. |
+| `MS5_INTERNAL_KEY` | Sí para MS5 | Clave privada para autorizar consultas de acceso de chat/MS5. |
 | `MS1_URL` | Para DELIVERY | URL base de MS1 para verificar flota activa. |
 | `MS6_URL` | No | URL base de MS6 para verificar planes y pagos. |
 | `PORT` | No | Puerto del servidor local; por defecto `8787`. |
@@ -137,7 +141,11 @@ No hay SQL nuevo. `pnpm exec node --test tests/delivery-access.test.mjs` verific
 Mantener el binding desactivado hasta aplicar y probar en DEV las RPC nuevas de MS2 y los jobs de expiración/commit/release con concurrencia. El binding se lee en `c.env`. No hay cambios SQL ni de cron en MS4. Comprobar con `pnpm exec tsc --noEmit`, `pnpm exec node --test tests/delivery-access.test.mjs` y `pnpm exec wrangler deploy --dry-run`. Para revertir, restaurar el servicio solo después de verificar que MS2 no puede descontar stock de forma irreversible.
 ## C2 · Verificación de participantes para MS5
 
-`src/routes/chat-access.routes.ts` monta GET `/api/ms5/order-access/:id` desde `src/index.ts`. Requiere `X-Internal-Key` con `MS5_INTERNAL_KEY` privado de Wrangler y el Bearer original de MS1. `src/middleware/auth.ts` valida el JWT. Responde `{success:true,data:{order_id,store_id}}` únicamente al comprador o comercio del pedido. Devuelve 401 sin credenciales válidas, 400 con ID inválido, 404 a otro usuario o DRIVER y 503 ante error de datos. No devuelve dirección, identidad del comprador ni estado financiero. No cambia SQL ni jobs. Verificar con `pnpm exec tsc --noEmit` y Wrangler dry-run. Para revertir, quitar el montaje, ruta y binding del contrato.
+`src/routes/chat-access.routes.ts` monta GET `/api/ms5/order-access/:id` desde `src/index.ts`. Requiere `X-Internal-Key` con `MS5_INTERNAL_KEY` privado de Wrangler y el Bearer original de MS1. `src/middleware/auth.ts` valida el JWT y el actor. La respuesta incluye `{success:true,data:{order_id,store_id,customer_id}}` y añade `Cache-Control: no-store`.
+
+Puede acceder el comprador propietario (cuando el actor no es `DRIVER` ni `ADMIN`), el comercio asociado a `store_id` con rol `B2B` o un actor con rol `ADMIN`. El identificador debe ser UUID; el pedido se consulta por ID y solo se devuelve si existe y el actor tiene acceso. Devuelve 401 si faltan o no coinciden la clave interna o el JWT, 400 con un ID inválido, 404 ante pedido inexistente o usuario no autorizado y 503 si falla la consulta a datos. No devuelve dirección, estado financiero, estado del pedido ni datos adicionales del comprador. No cambia SQL ni jobs.
+
+Verificar con `pnpm exec tsc --noEmit` y Wrangler dry-run. Para revertir, quitar el montaje, ruta y binding del contrato.
 ## Auditoría local y Cloudflare · 5 de noviembre de 2026
 
 `src/routes/internal.routes.ts` registraba una segunda ruta como si fuera un handler Hono. La prueba reprodujo `TypeError: handler is not a function` y ahora ambas rutas registran por separado el mismo middleware. `/api/internal/payments/events` sigue usando `PAYMENTS_INTERNAL_KEY`; `/reconcile` y `/expire` usan `MS4_INTERNAL_KEY`. Se conserva la guarda de inventario.
