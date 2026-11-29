@@ -27,11 +27,12 @@ export async function runEscrowSync(env: EscrowSyncEnv) {
   let delivered = 0;
 
   for (const event of claimed ?? []) {
-    const { data: delInfo } = await db
-      .from('deliveries')
-      .select('seller_user_id')
-      .eq('order_id', event.order_id)
-      .maybeSingle();
+    const [{ data: delInfo }, { data: ordInfo }] = await Promise.all([
+      db.from('deliveries').select('seller_user_id, store_id').eq('order_id', event.order_id).maybeSingle(),
+      db.from('orders').select('store_id').eq('id', event.order_id).maybeSingle(),
+    ]);
+
+    const sellerUserId = delInfo?.seller_user_id ?? delInfo?.store_id ?? ordInfo?.store_id ?? null;
 
     let endpoint = 'dispute';
     let payload: Record<string, unknown>;
@@ -55,7 +56,7 @@ export async function runEscrowSync(env: EscrowSyncEnv) {
       payload = {
         order_id: event.order_id,
         action: 'RELEASE_TO_SELLER',
-        seller_user_id: delInfo?.seller_user_id ?? null,
+        seller_user_id: sellerUserId,
         reason: 'Recepción confirmada por el comprador',
       };
     } else {

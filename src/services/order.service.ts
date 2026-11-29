@@ -42,7 +42,6 @@ export async function placeOrder(body: Input, actor: Actor, key: string, env: En
     throw new ApiError(400, 'IDEMPOTENCY_KEY_REQUIRED', 'Idempotency-Key inválida');
   }
 
-  // Validación diferenciada por modalidad
   if (body.delivery_type === 'PICKUP') {
     if (!body.pickup_deadline) {
       throw new ApiError(400, 'PICKUP_DEADLINE_REQUIRED', 'Fecha de recogida requerida');
@@ -57,7 +56,6 @@ export async function placeOrder(body: Input, actor: Actor, key: string, env: En
     }
   }
 
-  // Verificación de plan ANTES de bloquear inventario
   await assertStoreCanSell(body.store_id, env);
 
   const previous = await findOrderByRequest(actor.id, key);
@@ -158,19 +156,54 @@ export async function changeOrder(id: string, status: string, actor: Actor, env?
   return transitioned;
 }
 
+export async function confirmPickupOrder(id: string, actor: Actor) {
+  if (!['B2C', 'B2B'].includes(actor.role)) {
+    throw new ApiError(403, 'FORBIDDEN', 'No autorizado');
+  }
+  const order = await getOrder(id);
+  if (order.customer_id !== actor.id) {
+    throw new ApiError(404, 'NOT_FOUND', 'Pedido no encontrado');
+  }
+  const { data, error } = await db.rpc('ms4_pickup_confirm', {
+    p_order_id: id,
+    p_customer_id: actor.id,
+  });
+  if (error) {
+    throw new ApiError(409, 'INVALID_TRANSITION', error.message);
+  }
+  return data;
+}
+
+export async function disputePickupOrder(id: string, actor: Actor, reason: string) {
+  if (!['B2C', 'B2B'].includes(actor.role)) {
+    throw new ApiError(403, 'FORBIDDEN', 'No autorizado');
+  }
+  const order = await getOrder(id);
+  if (order.customer_id !== actor.id) {
+    throw new ApiError(404, 'NOT_FOUND', 'Pedido no encontrado');
+  }
+  const { data, error } = await db.rpc('ms4_pickup_dispute', {
+    p_order_id: id,
+    p_customer_id: actor.id,
+    p_reason: reason,
+  });
+  if (error) {
+    throw new ApiError(409, 'INVALID_TRANSITION', error.message);
+  }
+  return data;
+}
+
 export async function deliveryAvailability(storeId: string, env: Env = {}) {
   if (!storeId || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(storeId)) {
     throw new ApiError(400, 'INVALID_STORE_ID', 'ID de tienda inválido');
   }
 
-  // 1. Verificar que la tienda pueda operar/vender según su plan
   try {
     await assertStoreCanSell(storeId, env);
   } catch {
     return { store_id: storeId, delivery_available: false, reason: 'PLAN_INACTIVE' };
   }
 
-  // 2. Consultar flota activa en MS1 si está configurado (con fallback permisivo si MS1 no expone ruta interna)
   const ms1Base = (env.MS1_URL || '').trim().replace(/\/+$/, '');
   if (ms1Base) {
     try {
@@ -186,7 +219,7 @@ export async function deliveryAvailability(storeId: string, env: Env = {}) {
         }
       }
     } catch {
-      // Si MS1 no responde o no tiene ese endpoint público, continuar con disponibilidad activa
+      // Continuar con disponibilidad activa
     }
   }
 
