@@ -43,6 +43,10 @@ r.get('/', async (c) => {
           last_longitude,
           dropoff_lat,
           dropoff_lng,
+          dropoff_lat,
+          dropoff_lng,
+          route_geojson,
+          started_at,
           started_at,
           delivered_at,
           orders (
